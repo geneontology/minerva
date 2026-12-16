@@ -1708,7 +1708,6 @@ AnnotationAssertion(obo:IAO_0000115 obo:RO_0019004 "p is immediately constitutiv
 AnnotationAssertion(terms:contributor obo:RO_0019004 <https://orcid.org/0000-0002-8688-6599>)
 AnnotationAssertion(oboInOwl:inSubset obo:RO_0019004 obo:valid_for_gocam)
 AnnotationAssertion(rdfs:label obo:RO_0019004 "immediately constitutively upstream of")
-SubObjectPropertyOf(obo:RO_0019004 obo:RO_0002418)
 
 # Object Property: obo:RO_0019005 (has active component)
 
