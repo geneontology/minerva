@@ -37,6 +37,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -201,6 +202,33 @@ public abstract class CoreMolecularModelManager<METADATA> {
 
     private static synchronized void resetOBOParserFactories(OWLOntologyManager m, Set<OWLParserFactory> factories) {
         m.setOntologyParsers(factories);
+    }
+
+    private static final Pattern DOCTYPE_DECLARATION = Pattern.compile("<!DOCTYPE", Pattern.CASE_INSENSITIVE);
+    private static final IRI IMPORT_NOT_LOADED = IRI.create("urn:minerva:import-not-loaded");
+
+    /**
+     * While a submitted document is parsed, an import of an ontology that the
+     * manager does not hold resolves to a document that cannot be opened, so
+     * nothing is read from the network or the file system.
+     *
+     * @return the mappers to put back afterwards
+     */
+    private static synchronized Set<OWLOntologyIRIMapper> restrictImportsToLoadedOntologies(final OWLOntologyManager m) {
+        Set<OWLOntologyIRIMapper> original = new LinkedHashSet<>();
+        for (OWLOntologyIRIMapper mapper : m.getIRIMappers()) {
+            original.add(mapper);
+        }
+        OWLOntologyIRIMapper loadedOnly = new OWLOntologyIRIMapper() {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            public IRI getDocumentIRI(IRI ontologyIRI) {
+                return m.contains(ontologyIRI) ? null : IMPORT_NOT_LOADED;
+            }
+        };
+        m.setIRIMappers(Collections.singleton(loadedOnly));
+        return original;
     }
 
     /**
@@ -883,9 +911,13 @@ public abstract class CoreMolecularModelManager<METADATA> {
     public ModelContainer importModel(String modelData) throws OWLOntologyCreationException {
         // load data from String
         final OWLOntologyManager manager = tbox.getOWLOntologyManager();
+        if (DOCTYPE_DECLARATION.matcher(modelData).find()) {
+            throw new OWLOntologyCreationException("A model document with a document type declaration (DOCTYPE) is not accepted.");
+        }
         final OWLOntologyDocumentSource documentSource = new StringDocumentSource(modelData);
         OWLOntology modelOntology;
         final Set<OWLParserFactory> originalFactories = removeOBOParserFactories(manager);
+        final Set<OWLOntologyIRIMapper> originalMappers = restrictImportsToLoadedOntologies(manager);
         try {
             modelOntology = manager.loadOntologyFromOntologyDocument(documentSource);
         } catch (OWLOntologyAlreadyExistsException e) {
@@ -898,7 +930,10 @@ public abstract class CoreMolecularModelManager<METADATA> {
 
             // try loading the import version (again)
             modelOntology = manager.loadOntologyFromOntologyDocument(documentSource);
+        } catch (UnloadableImportException | OWLOntologyFactoryNotFoundException e) {
+            throw new OWLOntologyCreationException("A model document may only import ontologies that are already loaded.");
         } finally {
+            manager.setIRIMappers(originalMappers);
             resetOBOParserFactories(manager, originalFactories);
         }
 

@@ -139,6 +139,30 @@ public class BlazegraphMolecularModelManagerTest {
     }
 
     @Test
+    public void testSPARQLRemoteServiceRefused() throws Exception {
+        BlazegraphMolecularModelManager<Void> m3 = createBlazegraphMolecularModelManager();
+        try {
+            m3.importModelToDatabase(new File("src/test/resources/dummy-noctua-model.ttl"), false);
+            String query = "SELECT * WHERE { SERVICE <http://127.0.0.1:9/sparql> { ?s ?p ?o } } LIMIT 1";
+            try {
+                TupleQueryResult result = (TupleQueryResult) m3.executeSPARQLQuery(query, 10);
+                while (result.hasNext()) {
+                    result.next();
+                }
+                fail("a remote SERVICE clause was evaluated");
+            } catch (Exception e) {
+                StringBuilder messages = new StringBuilder();
+                for (Throwable t = e; t != null; t = t.getCause()) {
+                    messages.append(t.getMessage()).append('\n');
+                }
+                assertTrue(messages.toString(), messages.toString().contains("is not allowed"));
+            }
+        } finally {
+            m3.dispose();
+        }
+    }
+
+    @Test
     public void testSPARQLQuery() throws Exception {
         String sourceModelPath = "src/test/resources/dummy-noctua-model.ttl";
         BlazegraphMolecularModelManager<Void> m3 = createBlazegraphMolecularModelManager();

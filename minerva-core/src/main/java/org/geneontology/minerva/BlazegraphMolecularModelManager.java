@@ -4,6 +4,8 @@ import com.bigdata.journal.Options;
 import com.bigdata.rdf.sail.BigdataSail;
 import com.bigdata.rdf.sail.BigdataSailRepository;
 import com.bigdata.rdf.sail.BigdataSailRepositoryConnection;
+import com.bigdata.rdf.sparql.ast.service.ServiceRegistry;
+import com.bigdata.rdf.store.BDS;
 import info.aduna.iteration.Iterations;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -100,8 +102,20 @@ public class BlazegraphMolecularModelManager<METADATA> extends CoreMolecularMode
         return curieHandler;
     }
 
+    /**
+     * Minerva does not use federated queries. Blazegraph's service registry is
+     * JVM-wide; only its in-process text search (used by the model search) stays
+     * callable from a SERVICE clause.
+     */
+    static void restrictSparqlServices() {
+        ServiceRegistry registry = ServiceRegistry.getInstance();
+        registry.addWhitelistURL(BDS.SEARCH.stringValue());
+        registry.setWhitelistEnabled(true);
+    }
+
     private BigdataSailRepository initializeRepository(String pathToJournal) {
         try {
+            restrictSparqlServices();
             Properties properties = new Properties();
             properties.load(this.getClass().getResourceAsStream("blazegraph.properties"));
             properties.setProperty(Options.FILE, pathToJournal);
