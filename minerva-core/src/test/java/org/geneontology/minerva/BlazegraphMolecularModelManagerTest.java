@@ -8,7 +8,10 @@ import org.apache.jena.rdf.model.Resource;
 import org.geneontology.minerva.curie.CurieHandler;
 import org.geneontology.minerva.curie.DefaultCurieHandler;
 import org.geneontology.minerva.curie.MappedCurieHandler;
+import org.geneontology.jena.SesameJena;
 import org.geneontology.minerva.json.SPARQLResultJSONRenderer;
+import org.geneontology.rules.engine.Triple;
+import org.geneontology.rules.util.Bridge;
 import org.geneontology.minerva.test.TestOntology;
 import org.geneontology.minerva.util.AnnotationShorthand;
 import org.junit.Rule;
@@ -19,11 +22,18 @@ import org.openrdf.query.QueryResult;
 import org.openrdf.query.TupleQueryResult;
 import org.semanticweb.owlapi.apibinding.OWLManager;
 import org.semanticweb.owlapi.model.*;
+import org.semanticweb.owlapi.model.parameters.Imports;
+import scala.collection.JavaConverters;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.stream.Collectors;
 
 import static org.junit.Assert.*;
 
@@ -52,6 +62,69 @@ public class BlazegraphMolecularModelManagerTest {
         File dumpedModel = folder.getRoot().toPath().resolve(modelId.toString().replace("http://model.geneontology.org/", "") + ".ttl").toFile();
         compareDumpUsingJena(new File(sourceModelPath), dumpedModel, null);
         m3.dispose();
+    }
+
+    /**
+     * The tbox's relation (RBox) axioms as rule-engine triples, built the way
+     * createInferredModel used to build them for every model.
+     */
+    private static Set<Triple> rboxTriplesBuiltFromScratch(OWLOntology tbox) throws Exception {
+        OWLOntologyManager man = OWLManager.createOWLOntologyManager();
+        OWLOntology schema = man.createOntology(IRI.create("http://therules.org"));
+        man.addAxioms(schema, tbox.getRBoxAxioms(Imports.INCLUDED));
+        return JavaConverters.setAsJavaSetConverter(SesameJena.ontologyAsTriples(schema)).asJava().stream()
+                .map(s -> Bridge.tripleFromJena(s.asTriple())).collect(Collectors.toSet());
+    }
+
+    private static Set<Triple> inferredFacts(BlazegraphMolecularModelManager<Void> m3, IRI modelId) {
+        return new HashSet<>(JavaConverters.setAsJavaSetConverter(m3.createInferredModel(modelId).facts()).asJava());
+    }
+
+    /**
+     * The relation axioms do not depend on the model, so their triples are built
+     * once per manager, not once per inferred model (which made a bulk GPAD export
+     * do the same work, behind the same OWL API cache locks, for every model).
+     */
+    @Test
+    public void testRBoxTriplesAreBuiltOnceAndMatchThePerModelBuild() throws Exception {
+        BlazegraphMolecularModelManager<Void> m3 = createBlazegraphMolecularModelManager();
+        try {
+            Set<Triple> triples = m3.getRBoxTriples();
+            assertFalse(triples.isEmpty());
+            assertSame(triples, m3.getRBoxTriples());
+            assertEquals(rboxTriplesBuiltFromScratch(m3.getOntology()), triples);
+        } finally {
+            m3.dispose();
+        }
+    }
+
+    @Test
+    public void testInferredModelIsTheSameFromManyThreads() throws Exception {
+        BlazegraphMolecularModelManager<Void> m3 = createBlazegraphMolecularModelManager();
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        try {
+            IRI modelId = IRI.create(m3.importModelToDatabase(new File("src/test/resources/dummy-noctua-model.ttl"), false));
+            // What the rule engine gives for the model's triples plus the relation
+            // axioms' triples, built here independently of the manager's own copy.
+            OWLOntology abox = m3.loadModelABox(modelId);
+            Set<Triple> input = JavaConverters.setAsJavaSetConverter(SesameJena.ontologyAsTriples(abox)).asJava().stream()
+                    .map(s -> Bridge.tripleFromJena(s.asTriple())).collect(Collectors.toSet());
+            input.addAll(rboxTriplesBuiltFromScratch(m3.getOntology()));
+            Set<Triple> expected = new HashSet<>(JavaConverters.setAsJavaSetConverter(
+                    m3.getRuleEngine().processTriples(JavaConverters.asScalaSetConverter(input).asScala()).facts()).asJava());
+            assertTrue(expected.size() > input.size());   // something was inferred
+
+            List<Future<Set<Triple>>> results = new ArrayList<>();
+            for (int i = 0; i < 32; i++) {
+                results.add(pool.submit((Callable<Set<Triple>>) () -> inferredFacts(m3, modelId)));
+            }
+            for (Future<Set<Triple>> result : results) {
+                assertEquals(expected, result.get());
+            }
+        } finally {
+            pool.shutdownNow();
+            m3.dispose();
+        }
     }
 
     @Test
