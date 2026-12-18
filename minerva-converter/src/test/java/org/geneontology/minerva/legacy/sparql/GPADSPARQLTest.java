@@ -180,6 +180,48 @@ public class GPADSPARQLTest {
         Assert.assertTrue(annotations.stream().noneMatch(a -> a.getObject().equals(gene) && a.getOntologyClass().equals(regulated)));
     }
 
+    /**
+     * Only an active component of an enabling complex contributes to the complex's function,
+     * and only it gets the process and location annotations derived from that function.
+     * Uses the RO subset that GPAD export uses in production.
+     * https://github.com/geneontology/minerva/issues/620
+     */
+    @Test
+    public void testComplexActiveAndAccessoryComponents() throws Exception {
+        OWLOntology gpadRO = OWLManager.createOWLOntologyManager().loadOntologyFromOntologyDocument(
+                GPADSPARQLTest.class.getResourceAsStream("/org/geneontology/minerva/ro-gpad.ofn"));
+        Set<Rule> rules = new HashSet<>();
+        rules.addAll(JavaConverters.setAsJavaSetConverter(OWLtoRules.translate(gpadRO, Imports.INCLUDED, true, true, true, true)).asJava());
+        rules.addAll(JavaConverters.setAsJavaSetConverter(OWLtoRules.indirectRules(gpadRO)).asJava());
+        RuleEngine gpadArachne = new RuleEngine(Bridge.rulesFromJena(JavaConverters.asScalaSetConverter(rules).asScala()), true);
+
+        Model model = ModelFactory.createDefaultModel();
+        model.read(this.getClass().getResourceAsStream("/complex-active-accessory-components.ttl"), "", "ttl");
+        Set<Triple> triples = model.listStatements().toList().stream().map(s -> Bridge.tripleFromJena(s.asTriple())).collect(Collectors.toSet());
+        WorkingMemory mem = gpadArachne.processTriples(JavaConverters.asScalaSetConverter(triples).asScala());
+        Set<GPADData> annotations = exporter.getGPAD(mem, IRI.create("http://test.org"));
+
+        IRI active = IRI.create("http://identifiers.org/uniprot/P28074");
+        IRI accessory = IRI.create("http://identifiers.org/uniprot/O14818");
+        IRI function = IRI.create("http://purl.obolibrary.org/obo/GO_0004298");
+        IRI process = IRI.create("http://purl.obolibrary.org/obo/GO_0043161");
+        IRI location = IRI.create("http://purl.obolibrary.org/obo/GO_0005829");
+        IRI contributesTo = IRI.create("http://purl.obolibrary.org/obo/RO_0002326");
+        IRI involvedIn = IRI.create("http://purl.obolibrary.org/obo/RO_0002331");
+        IRI isActiveIn = IRI.create("http://purl.obolibrary.org/obo/RO_0002432");
+
+        Assert.assertTrue("Active component contributes to the complex's function", annotations.stream().anyMatch(a ->
+                a.getObject().equals(active) && a.getQualifier().equals(contributesTo) && a.getOntologyClass().equals(function)));
+        Assert.assertTrue("Active component is involved in the function's process", annotations.stream().anyMatch(a ->
+                a.getObject().equals(active) && a.getQualifier().equals(involvedIn) && a.getOntologyClass().equals(process)));
+        Assert.assertTrue("Active component is active in the function's location", annotations.stream().anyMatch(a ->
+                a.getObject().equals(active) && a.getQualifier().equals(isActiveIn) && a.getOntologyClass().equals(location)));
+        for (IRI term : Arrays.asList(function, process, location)) {
+            Assert.assertTrue("Accessory component gets no annotation to " + term, annotations.stream().noneMatch(a ->
+                    a.getObject().equals(accessory) && a.getOntologyClass().equals(term)));
+        }
+    }
+
     @Test
     public void testInteractingTaxon() {
         Model model = ModelFactory.createDefaultModel();
