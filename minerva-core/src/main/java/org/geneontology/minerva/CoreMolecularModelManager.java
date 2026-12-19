@@ -80,6 +80,8 @@ public abstract class CoreMolecularModelManager<METADATA> {
     Set<IRI> additionalImports;
 
     private final RuleEngine ruleEngine;
+    // The tbox's relation (RBox) axioms as rule-engine triples; see getRBoxTriples().
+    private volatile Set<Triple> rboxTriples;
     private final Map<IRI, String> legacyRelationIndex = new HashMap<IRI, String>();
     private final Map<IRI, String> tboxLabelIndex = new HashMap<IRI, String>();
     private final Map<IRI, String> tboxShorthandIndex = new HashMap<IRI, String>();
@@ -299,21 +301,46 @@ public abstract class CoreMolecularModelManager<METADATA> {
         Set<Statement> statements = JavaConverters.setAsJavaSetConverter(SesameJena.ontologyAsTriples(abox)).asJava();
         Set<Triple> triples = statements.stream().map(s -> Bridge.tripleFromJena(s.asTriple())).collect(Collectors.toSet());
         try {
-            // Using model's ontology IRI so that a spurious different ontology declaration triple isn't added
-            //	OWLOntology schemaOntology = OWLManager.createOWLOntologyManager().createOntology(getOntology().getRBoxAxioms(Imports.INCLUDED), modelId);
-            // I think the re-use of the model IRI as the IRI of the rule ontology has some weird effects on the model in question, rendering its contents inaccesible.
-            OWLOntologyManager tmp_man = OWLManager.createOWLOntologyManager();
-            OWLOntology schemaOntology = tmp_man.createOntology(IRI.create("http://therules.org"));
-            Set<OWLAxiom> owl_rules = getOntology().getRBoxAxioms(Imports.INCLUDED);
-            tmp_man.addAxioms(schemaOntology, owl_rules);
-            //
-            Set<Statement> schemaStatements = JavaConverters.setAsJavaSetConverter(SesameJena.ontologyAsTriples(schemaOntology)).asJava();
-            triples.addAll(schemaStatements.stream().map(s -> Bridge.tripleFromJena(s.asTriple())).collect(Collectors.toSet()));
+            triples.addAll(getRBoxTriples());
         } catch (OWLOntologyCreationException e) {
             LOG.error("Couldn't add rbox statements to data model.", e);
         }
         return getRuleEngine().processTriples(JavaConverters.asScalaSetConverter(triples).asScala());
 
+    }
+
+    /**
+     * The tbox's relation (RBox) axioms as rule-engine triples, which every inferred
+     * model needs next to its own triples. They do not depend on the model, so they
+     * are built on first use and then reused; the tbox is not expected to change
+     * while the manager lives.
+     * <p>
+     * Building them for each model was the bottleneck of a bulk GPAD export: every
+     * call made an ontology with the same IRI, and the OWL API's caches of ontology
+     * signatures are static and keyed by that IRI, so all threads waited on the same
+     * cache entries.
+     *
+     * @return unmodifiable set, never null
+     * @throws OWLOntologyCreationException
+     */
+    Set<Triple> getRBoxTriples() throws OWLOntologyCreationException {
+        Set<Triple> result = rboxTriples;
+        if (result == null) {
+            synchronized (this) {
+                result = rboxTriples;
+                if (result == null) {
+                    // A separate ontology for the rules: re-using the model IRI has some weird
+                    // effects on the model in question, rendering its contents inaccessible.
+                    OWLOntologyManager tmp_man = OWLManager.createOWLOntologyManager();
+                    OWLOntology schemaOntology = tmp_man.createOntology(IRI.create("http://therules.org"));
+                    tmp_man.addAxioms(schemaOntology, getOntology().getRBoxAxioms(Imports.INCLUDED));
+                    Set<Statement> schemaStatements = JavaConverters.setAsJavaSetConverter(SesameJena.ontologyAsTriples(schemaOntology)).asJava();
+                    result = Collections.unmodifiableSet(schemaStatements.stream().map(s -> Bridge.tripleFromJena(s.asTriple())).collect(Collectors.toSet()));
+                    rboxTriples = result;
+                }
+            }
+        }
+        return result;
     }
 
     /**
